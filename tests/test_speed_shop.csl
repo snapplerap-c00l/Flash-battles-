@@ -1,0 +1,26 @@
+test_speed_shop_purchase_progression_and_insufficient_coins :: proc() {
+    Test.wait_seconds(1.0);
+    Test.assert_balance("initial coins", "Coins", 1000);
+
+    Test.click_button("buy_speed_upgrade");
+    Test.wait_seconds(1.0);
+    Test.assert_balance("after first speed purchase", "Coins", 900);
+
+    Test.click_button("buy_speed_upgrade");
+    Test.wait_seconds(1.0);
+    Test.assert_balance("after second speed purchase", "Coins", 750);
+
+    Test.click_button("buy_speed_upgrade");
+    Test.wait_seconds(1.0);
+    Test.assert_balance("after third speed purchase", "Coins", 525);
+
+    Test.screenshot("speed_shop_after_three_purchases");
+
+    Test.click_button("buy_speed_upgrade");
+    Test.wait_seconds(1.0);
+    Test.assert_balance("after fourth speed purchase", "Coins", 187);
+
+    Test.click_button("buy_speed_upgrade");
+    Test.wait_seconds(1.0);
+    Test.assert_balance("insufficient purchase does not spend coins", "Coins", 187);
+}
