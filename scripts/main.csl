@@ -1,0 +1,172 @@
+import "core:ao"
+
+STARTING_SPEED :: 50.0;
+SPEED_PER_PURCHASE :: 50.0;
+SPEED_GLITCH_LIMIT :: 500000.0;
+STARTING_COINS :: 1000;
+BASE_SPEED_UPGRADE_COST :: 100;
+SPEED_UPGRADE_COST_MULTIPLIER :: 1.5;
+COIN_CURRENCY :: "Coins";
+
+calculate_speed_upgrade_cost :: proc(buy_count: s64) -> s64 {
+    raw_cost := BASE_SPEED_UPGRADE_COST.(float) * pow(SPEED_UPGRADE_COST_MULTIPLIER, buy_count.(float));
+    return (raw_cost + 0.5).(s64);
+}
+
+legal_speed_for_buys :: proc(buy_count: s64) -> float {
+    return STARTING_SPEED + buy_count.(float) * SPEED_PER_PURCHASE;
+}
+
+apply_player_speed :: proc(player: Player) {
+    if player == null return;
+    if player.agent == null return;
+
+    player.agent.movement_speed = player.player_speed;
+}
+
+reset_player_coins :: proc(player: Player) {
+    if player == null return;
+
+    Economy.delete_save_data(player);
+
+    current_balance := Economy.get_balance(player, COIN_CURRENCY);
+    if current_balance > STARTING_COINS {
+        Economy.withdraw_currency(player, COIN_CURRENCY, current_balance - STARTING_COINS);
+    } else if current_balance < STARTING_COINS {
+        Economy.deposit_currency(player, COIN_CURRENCY, STARTING_COINS - current_balance);
+    }
+}
+
+process_speed_purchase :: proc(player: Player) -> bool {
+    if player == null return false;
+
+    if Economy.can_withdraw_currency(player, COIN_CURRENCY, player.current_speed_upgrade_cost) {
+        Economy.withdraw_currency(player, COIN_CURRENCY, player.current_speed_upgrade_cost);
+        player.speed_buy_count += 1;
+        player.player_speed = legal_speed_for_buys(player.speed_buy_count);
+        player.current_speed_upgrade_cost = calculate_speed_upgrade_cost(player.speed_buy_count);
+        player.speed_shop_message = format_string("Purchase successful!\nSpeed: %", {format_float(player.player_speed, decimals=0)});
+        apply_player_speed(player);
+        if player.is_local() {
+            desc := SFX.default_sfx_desc();
+            desc.volume = 0.45;
+            desc.speed_perturb = 0.08;
+            SFX.play(get_asset(SFX_Asset, "purchase_item_b8876a.wav"), desc);
+        }
+        return true;
+    }
+
+    player.speed_shop_message = format_string("Insufficient coins. You need %.", {player.current_speed_upgrade_cost});
+    return false;
+}
+
+enforce_speed_cap :: proc(player: Player) {
+    if player == null return;
+
+    legal_speed := legal_speed_for_buys(player.speed_buy_count);
+    if player.player_speed > SPEED_GLITCH_LIMIT || player.player_speed != legal_speed {
+        player.player_speed = legal_speed;
+        player.current_speed_upgrade_cost = calculate_speed_upgrade_cost(player.speed_buy_count);
+        player.speed_shop_message = "Speed reset to the legal value.";
+    }
+
+    apply_player_speed(player);
+}
+
+draw_speed_shop :: proc(player: Player) {
+    UIK.begin(UIK.window(UIK.rect_stats()));
+
+    panel := UIK.panel_modal(.BLUE, 10, v4{12, 12, 12, 12});
+    panel.height = UIK.fit();
+    UIK.panel_begin(panel);
+
+    UIK.text("Speed Shop", UIK.text_title());
+    UIK.text(format_string("Coins: %", {Economy.get_balance(player, COIN_CURRENCY)}), UIK.text_body());
+    UIK.text(format_string("Speed: %", {format_float(player.player_speed, decimals=0)}), UIK.text_body());
+    UIK.text(format_string("Next upgrade: % coins", {player.current_speed_upgrade_cost}), UIK.text_body());
+
+    buy_desc := UIK.widget_desc_button_auto_default(.BUTTON_BASIC_GREEN);
+    buy_desc.panel.width = UIK.flex(1);
+    buy_desc.panel.height = UIK.pixels(72);
+    buy_handle := UIK.button("buy_speed_upgrade", "+50 Speed", buy_desc);
+
+    if player.speed_shop_message.count > 0 {
+        UIK.text(player.speed_shop_message, UIK.text_body());
+    }
+
+    UIK.panel_end();
+    UIK.end();
+
+    if UIK.clicked(buy_handle) {
+        process_speed_purchase(player);
+    }
+}
+
+// Game wide systems
+ao_before_scene_load :: proc() {
+    // Called before the scene is loaded (economy registration etc...)
+    coin_texture := get_asset(Texture_Asset, "$AO/ui/kit/Icons/coin/coin_icon.png");
+    Economy.register_currency(COIN_CURRENCY, coin_texture);
+}
+
+ao_start :: proc() {
+
+}
+
+ao_update :: proc(dt: float) {
+
+}
+
+ao_late_update :: proc(dt: float) {
+
+}
+
+// Per player state
+Player :: class : Player_Base {
+    player_speed: float;
+    speed_buy_count: s64;
+    current_speed_upgrade_cost: s64;
+    speed_shop_message: string;
+
+    ao_start :: method() {
+        // Basically on awake/join
+        player_speed = STARTING_SPEED;
+        speed_buy_count = 0;
+        current_speed_upgrade_cost = BASE_SPEED_UPGRADE_COST;
+        speed_shop_message = "Speed set to 50.";
+
+        reset_player_coins(this);
+        apply_player_speed(this);
+    }
+
+    ao_update :: method(dt: float) {
+        // Every frame
+        enforce_speed_cap(this);
+    }
+
+    ao_late_update :: method(dt: float) {
+        // After physics runs, all UI must be rendered from here
+        if is_local_or_server() {
+            draw_speed_shop(this);
+        }
+    }
+
+    ao_end :: method() {
+        // On destroy
+    }
+
+    ao_can_use_ability :: method(ability: Ability_Base) -> bool {
+        // Global ability callback for example don't allow use when dead
+        return true;
+    }
+
+    ao_can_use_interactable :: method(interactable: Interactable) -> bool {
+        // Global interactable callback
+        return true;
+    }
+
+    ao_on_state_sync :: method() {
+        // Called on the client after applying a state sync from the server
+        // Use this to override things for the local player only like name colors or lighting for example
+    }
+}
