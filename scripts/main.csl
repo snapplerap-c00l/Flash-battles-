@@ -1,0 +1,387 @@
+import "core:ao"
+
+STEPS_CURRENCY :: "Steps";
+
+g_energy_icon: Texture_Asset;
+g_boost_sfx: SFX_Asset;
+g_race_sfx: SFX_Asset;
+g_debug_training_ticks: s64;
+g_debug_training_ready: bool;
+g_debug_speed_upgrades: s64;
+g_debug_race_gate_ready: bool;
+g_debug_race_starts: s64;
+g_debug_race_finishes: s64;
+g_debug_rebirths: s64;
+
+// Game wide systems
+ao_before_scene_load :: proc() {
+    g_energy_icon = get_asset(Texture_Asset, "energy-orb_1ede74.png");
+    g_boost_sfx = get_asset(SFX_Asset, "speed_boost_7a521e.wav");
+    g_race_sfx = get_asset(SFX_Asset, "speed_boost_a31cb6.wav");
+    Economy.register_currency(STEPS_CURRENCY, g_energy_icon);
+}
+
+ao_start :: proc() {
+
+}
+
+ao_update :: proc(dt: float) {
+
+}
+
+ao_late_update :: proc(dt: float) {
+
+}
+
+// Per player state
+Player :: class : Player_Base {
+    speed_level: s64;
+    energy: s64;
+    rebirths: s64;
+    train_timer: float;
+    last_zone_kind: s64;
+    in_race: bool;
+    race_time_left: float;
+    race_checkpoint: s64;
+    race_finish_message_time: float;
+    upgrade_flash_time: float;
+
+    ao_start :: method() {
+        if speed_level <= 0 {
+            speed_level = 1;
+        }
+        apply_velocity_stats(this);
+    }
+
+    ao_update :: method(dt: float) {
+        apply_velocity_stats(this);
+        update_training(this, dt);
+        update_race(this, dt);
+        if race_finish_message_time > 0 {
+            race_finish_message_time -= dt;
+        }
+        if upgrade_flash_time > 0 {
+            upgrade_flash_time -= dt;
+        }
+    }
+
+    ao_late_update :: method(dt: float) {
+        if is_local_or_server() {
+            draw_velocity_hud(this);
+        }
+    }
+
+    ao_end :: method() {
+        // On destroy
+    }
+
+    ao_can_use_ability :: method(ability: Ability_Base) -> bool {
+        // Global ability callback for example don't allow use when dead
+        return true;
+    }
+
+    ao_can_use_interactable :: method(interactable: Interactable) -> bool {
+        // Global interactable callback
+        return true;
+    }
+
+    ao_on_state_sync :: method() {
+        // Called on the client after applying a state sync from the server
+        // Use this to override things for the local player only like name colors or lighting for example
+    }
+}
+
+Training_Zone :: class : Component {
+    zone_kind: s64 @ao_serialize;
+    radius: float @ao_serialize;
+    steps_per_tick: s64 @ao_serialize;
+    energy_per_tick: s64 @ao_serialize;
+    required_rebirths: s64 @ao_serialize;
+
+    ao_start :: method() {
+        if radius <= 0 {
+            radius = 2.5;
+        }
+        if steps_per_tick <= 0 {
+            steps_per_tick = 1;
+        }
+        if energy_per_tick <= 0 {
+            energy_per_tick = 1;
+        }
+    }
+}
+
+Race_Gate :: class : Component {
+    radius: float @ao_serialize;
+
+    ao_start :: method() {
+        if radius <= 0 {
+            radius = 3.0;
+        }
+    }
+}
+
+apply_velocity_stats :: proc(player: Player) {
+    if player == null return;
+    if player.agent == null return;
+
+    rebirth_multiplier := 1.0 + player.rebirths.(float) * 0.25;
+    target_speed := (4.5 + player.speed_level.(float) * 0.45) * rebirth_multiplier;
+    player.agent.movement_speed = target_speed;
+}
+
+get_speed_upgrade_cost :: proc(player: Player) -> s64 {
+    return 25 + player.speed_level * 12 + player.rebirths * 35;
+}
+
+get_rebirth_cost :: proc(player: Player) -> s64 {
+    return 650 + player.rebirths * 450;
+}
+
+player_near_pos :: proc(player: Player, pos: v2, radius: float) -> bool {
+    if player == null return false;
+    delta := player.entity.local_position - pos;
+    return length(delta) <= radius;
+}
+
+update_training :: proc(player: Player, dt: float) {
+    player.last_zone_kind = 0;
+
+    best_steps: s64 = 0;
+    best_energy: s64 = 0;
+    best_kind: s64 = 0;
+    for zone: component_iterator(Training_Zone) {
+        if zone.required_rebirths > player.rebirths {
+            continue;
+        }
+        if player_near_pos(player, zone.entity.local_position, zone.radius) {
+            if zone.steps_per_tick > best_steps {
+                best_steps = zone.steps_per_tick;
+                best_energy = zone.energy_per_tick;
+                best_kind = zone.zone_kind;
+            }
+        }
+    }
+
+    if best_kind == 0 {
+        player.train_timer = 0;
+        return;
+    }
+
+    player.last_zone_kind = best_kind;
+    player.train_timer += dt;
+    if player.train_timer >= 0.45 {
+        player.train_timer = 0;
+        gain := (best_steps + player.speed_level / 2) * (player.rebirths + 1);
+        player.energy += best_energy * (player.rebirths + 1);
+        Economy.deposit_currency(player, STEPS_CURRENCY, gain);
+        g_debug_training_ticks += 1;
+        g_debug_training_ready = true;
+    }
+}
+
+can_start_race :: proc(player: Player) -> bool {
+    if player == null return false;
+    if player.in_race return false;
+    for gate: component_iterator(Race_Gate) {
+        if player_near_pos(player, gate.entity.local_position, gate.radius) {
+            g_debug_race_gate_ready = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+start_race :: proc(player: Player) {
+    if !can_start_race(player) return;
+    player.in_race = true;
+    player.race_time_left = 35.0;
+    player.race_checkpoint = 0;
+    player.race_finish_message_time = 0;
+    g_debug_race_starts += 1;
+    play_velocity_sfx(player, g_race_sfx, 0.65);
+}
+
+update_race :: proc(player: Player, dt: float) {
+    if !player.in_race return;
+
+    player.race_time_left -= dt;
+    if player.race_time_left <= 0 {
+        player.in_race = false;
+        player.race_checkpoint = 0;
+        return;
+    }
+
+    pos := player.entity.local_position;
+    if player.race_checkpoint == 0 && pos.x < -12 && pos.y > 5 {
+        player.race_checkpoint = 1;
+    } else if player.race_checkpoint == 1 && pos.x > 8 && pos.y > 5 {
+        player.race_checkpoint = 2;
+    } else if player.race_checkpoint == 2 && pos.x > 8 && pos.y < -3 {
+        player.race_checkpoint = 3;
+    } else if player.race_checkpoint == 3 && pos.x < -8 && pos.y < -3 {
+        finish_race(player);
+    }
+}
+
+finish_race :: proc(player: Player) {
+    player.in_race = false;
+    player.race_checkpoint = 0;
+    player.race_finish_message_time = 4.0;
+    reward := 180 * (player.rebirths + 1) + player.speed_level * 8;
+    player.energy += 35 * (player.rebirths + 1);
+    Economy.deposit_currency(player, STEPS_CURRENCY, reward);
+    g_debug_race_finishes += 1;
+    play_velocity_sfx(player, g_race_sfx, 0.8);
+}
+
+buy_speed_upgrade :: proc(player: Player) {
+    cost := get_speed_upgrade_cost(player);
+    if player.energy < cost return;
+    player.energy -= cost;
+    player.speed_level += 1;
+    player.upgrade_flash_time = 1.2;
+    g_debug_speed_upgrades += 1;
+    apply_velocity_stats(player);
+    play_velocity_sfx(player, g_boost_sfx, 0.55);
+}
+
+try_rebirth :: proc(player: Player) {
+    cost := get_rebirth_cost(player);
+    if player.speed_level < 18 return;
+    if !Economy.can_withdraw_currency(player, STEPS_CURRENCY, cost) return;
+    Economy.withdraw_currency(player, STEPS_CURRENCY, cost);
+    player.speed_level = 1;
+    player.energy = 0;
+    player.rebirths += 1;
+    player.in_race = false;
+    player.race_checkpoint = 0;
+    player.upgrade_flash_time = 1.8;
+    g_debug_rebirths += 1;
+    apply_velocity_stats(player);
+    play_velocity_sfx(player, g_race_sfx, 0.75);
+}
+
+play_velocity_sfx :: proc(player: Player, asset: SFX_Asset, volume: float) {
+    if player == null return;
+    if asset == null return;
+    if !player.is_local() return;
+
+    desc := SFX.default_sfx_desc();
+    desc.entity_to_follow = player.entity.id;
+    desc.volume = volume;
+    desc.speed_perturb = 0.08;
+    SFX.play(asset, desc);
+}
+
+draw_velocity_hud :: proc(player: Player) {
+    draw_velocity_topbar(player);
+    draw_velocity_actions(player);
+    draw_velocity_context(player);
+}
+
+draw_velocity_topbar :: proc(player: Player) {
+    UIK.begin(UIK.window(UIK.rect_topbar()));
+
+    bar := UIK.layout_row();
+    bar.width = UIK.flex(1);
+    bar.height = UIK.flex(1);
+    bar.padding = v4{12, 18, 12, 18};
+    bar.gap = 18;
+    bar.cross_align = .CENTER;
+    UIK.panel_begin(bar);
+
+    UIK.currency(g_energy_icon, Economy.get_balance(player, STEPS_CURRENCY), UIK.text_body());
+    UIK.text(format_string("Energy %", {player.energy}), UIK.text_body());
+    UIK.text(format_string("Speed Lv %", {player.speed_level}), UIK.text_body());
+    UIK.text(format_string("Rebirths %", {player.rebirths}), UIK.text_body());
+
+    speed_t := clamp(player.speed_level.(float) / 35.0, 0.0, 1.0);
+    UIK.progress_bar(UIK.panel_progress_bar(.PROGRESS_BAR_STYLE_1, speed_t, {0.1, 0.85, 1.0, 1.0}, UIK.flex(1), UIK.pixels(24)));
+
+    UIK.panel_end();
+    UIK.end();
+}
+
+draw_velocity_actions :: proc(player: Player) {
+    UIK.begin(UIK.window(UIK.rect_hotbar()));
+
+    row := UIK.layout_row();
+    row.width = UIK.flex(1);
+    row.height = UIK.flex(1);
+    row.padding = v4{14, 18, 14, 18};
+    row.gap = 12;
+    row.cross_align = .CENTER;
+    UIK.panel_begin(row);
+
+    upgrade_desc := UIK.widget_desc_button_default(.BUTTON_SHINY_BLUE);
+    upgrade_desc.panel.width = UIK.flex(1);
+    upgrade_desc.panel.height = UIK.pixels(74);
+    upgrade_desc.disabled = player.energy < get_speed_upgrade_cost(player);
+    upgrade := UIK.button("velocity/upgrade_speed", format_string("Upgrade  % Energy", {get_speed_upgrade_cost(player)}), upgrade_desc);
+
+    race_desc := UIK.widget_desc_button_default(.BUTTON_SHINY_GREEN);
+    race_desc.panel.width = UIK.flex(1);
+    race_desc.panel.height = UIK.pixels(74);
+    race_desc.disabled = !can_start_race(player);
+    race_label := "Join Race";
+    if player.in_race {
+        race_label = format_string("Race  %s", {player.race_time_left.(s64)});
+        race_desc.disabled = true;
+    }
+    race := UIK.button("velocity/start_race", race_label, race_desc);
+
+    rebirth_desc := UIK.widget_desc_button_default(.BUTTON_SHINY_YELLOW1);
+    rebirth_desc.panel.width = UIK.flex(1);
+    rebirth_desc.panel.height = UIK.pixels(74);
+    rebirth_desc.disabled = player.speed_level < 18 || !Economy.can_withdraw_currency(player, STEPS_CURRENCY, get_rebirth_cost(player));
+    rebirth := UIK.button("velocity/rebirth", format_string("Rebirth  % Steps", {get_rebirth_cost(player)}), rebirth_desc);
+
+    UIK.panel_end();
+    UIK.end();
+
+    if UIK.clicked(upgrade) {
+        buy_speed_upgrade(player);
+    }
+    if UIK.clicked(race) {
+        start_race(player);
+    }
+    if UIK.clicked(rebirth) {
+        try_rebirth(player);
+    }
+}
+
+draw_velocity_context :: proc(player: Player) {
+    UIK.begin(UIK.window(UIK.rect_sidebar_right()));
+
+    panel := UIK.panel_styled(.MODAL_TRANSP_BLACK);
+    panel.width = UIK.flex(1);
+    panel.height = UIK.fit();
+    panel.padding = v4{10, 12, 10, 12};
+    panel.gap = 6;
+    UIK.panel_begin(panel);
+
+    if player.in_race {
+        UIK.text(format_string("Checkpoint %/4", {player.race_checkpoint + 1}), UIK.text_body());
+        UIK.text("Stay on the road loop and finish before time runs out.", UIK.text_body());
+    } else if player.race_finish_message_time > 0 {
+        UIK.text("Race complete. Steps and energy awarded.", UIK.text_body());
+    } else if player.last_zone_kind == 1 {
+        UIK.text("Training: steady Steps and Energy.", UIK.text_body());
+    } else if player.last_zone_kind == 2 {
+        UIK.text("Agility zone: faster Energy gains.", UIK.text_body());
+    } else if player.last_zone_kind == 3 {
+        UIK.text("Rebirth shrine: spend Steps at Speed Lv 18.", UIK.text_body());
+    } else if can_start_race(player) {
+        UIK.text("Race gate ready. Press Join Race.", UIK.text_body());
+    } else {
+        UIK.text("Stand on glowing zones to train. Run the road loop for race rewards.", UIK.text_body());
+    }
+
+    if player.upgrade_flash_time > 0 {
+        UIK.text("Speed surged.", UIK.text_button());
+    }
+
+    UIK.panel_end();
+    UIK.end();
+}

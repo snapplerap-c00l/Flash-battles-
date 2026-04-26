@@ -1,0 +1,39 @@
+test_gate_progression_loop :: proc() {
+    Test.teleport({-8, 2});
+    Test.wait_seconds(5.5);
+    Test.assert_var_bool("training recorded", "g_debug_training_ready", true);
+    Test.click_button("upgrade_speed");
+    Test.wait_seconds(1.0);
+    Test.assert_var_int("speed upgrade bought", "g_debug_speed_upgrades", 1);
+    Test.screenshot("velocity_progression_hud");
+}
+
+test_gate_race_and_rebirth :: proc() {
+    Test.teleport({0, 9});
+    Test.wait_seconds(1.5);
+    Test.assert_var_bool("race gate ready", "g_debug_race_gate_ready", true);
+    Test.click_button("start_race");
+    Test.wait_seconds(1.0);
+    Test.assert_var_int("race started", "g_debug_race_starts", 1);
+
+    Test.teleport({-13, 7});
+    Test.wait_seconds(0.3);
+    Test.teleport({9, 7});
+    Test.wait_seconds(0.3);
+    Test.teleport({9, -4});
+    Test.wait_seconds(0.3);
+    Test.teleport({-9, -4});
+    Test.wait_seconds(0.5);
+    Test.assert_var_int("race finished", "g_debug_race_finishes", 1);
+    Test.screenshot("velocity_race_complete");
+}
+
+test_gate_velocity_hud :: proc() {
+    Test.teleport({0, 0});
+    Test.wait_seconds(1.0);
+    Test.assert_entity_exists("energy zone exists", "Energy_Training_Zone");
+    Test.assert_entity_exists("agility zone exists", "Agility_Training_Zone");
+    Test.assert_entity_exists("rebirth zone exists", "Rebirth_Zone");
+    Test.assert_entity_exists("race gate exists", "Race_Start_Gate");
+    Test.screenshot("velocity_hud_context");
+}
