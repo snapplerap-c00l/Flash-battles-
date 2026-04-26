@@ -1,0 +1,131 @@
+import "core:ao"
+
+STARTING_SPEED :: 50.0;
+SPEED_GAIN_PER_BUY :: 50.0;
+SPEED_GLITCH_THRESHOLD :: 500000.0;
+STARTING_COINS :: 1000;
+BASE_SPEED_UPGRADE_COST :: 100;
+COIN_CURRENCY :: "Coins";
+COIN_ICON :: "$AO/ui/kit/Icons/_misc/gem_icon.png";
+
+// Game wide systems
+ao_before_scene_load :: proc() {
+    // Called before the scene is loaded (economy registration etc...)
+    Economy.register_currency(COIN_CURRENCY, get_asset(Texture_Asset, COIN_ICON));
+}
+
+ao_start :: proc() {
+
+}
+
+ao_update :: proc(dt: float) {
+
+}
+
+ao_late_update :: proc(dt: float) {
+
+}
+
+// Per player state
+Player :: class : Player_Base {
+    player_speed: float;
+    speed_buy_count: s64;
+    current_speed_upgrade_cost: s64;
+
+    ao_start :: method() {
+        // Basically on awake/join
+        reset_speed_shop_state();
+    }
+
+    ao_update :: method(dt: float) {
+        // Every frame
+        enforce_speed_cap();
+        agent.movement_speed = player_speed;
+    }
+
+    ao_late_update :: method(dt: float) {
+        // After physics runs, all UI must be rendered from here
+        if is_local_or_server() {
+            draw_speed_shop(this);
+        }
+    }
+
+    ao_end :: method() {
+        // On destroy
+    }
+
+    ao_can_use_ability :: method(ability: Ability_Base) -> bool {
+        // Global ability callback for example don't allow use when dead
+        return true;
+    }
+
+    ao_can_use_interactable :: method(interactable: Interactable) -> bool {
+        // Global interactable callback
+        return true;
+    }
+
+    ao_on_state_sync :: method() {
+        // Called on the client after applying a state sync from the server
+        // Use this to override things for the local player only like name colors or lighting for example
+    }
+
+    reset_speed_shop_state :: method() {
+        player_speed = STARTING_SPEED;
+        speed_buy_count = 0;
+        current_speed_upgrade_cost = BASE_SPEED_UPGRADE_COST;
+        Economy.delete_save_data(this);
+        Economy.deposit_currency(this, COIN_CURRENCY, STARTING_COINS);
+    }
+
+    process_speed_purchase :: method() {
+        if !Economy.can_withdraw_currency(this, COIN_CURRENCY, current_speed_upgrade_cost) {
+            log_info("Insufficient coins. You need: %", {current_speed_upgrade_cost});
+            return;
+        }
+
+        Economy.withdraw_currency(this, COIN_CURRENCY, current_speed_upgrade_cost);
+        player_speed += SPEED_GAIN_PER_BUY;
+        speed_buy_count += 1;
+        current_speed_upgrade_cost = calculate_speed_upgrade_cost(speed_buy_count);
+
+        log_info("Purchase successful! New Speed: % Next Cost: %", {player_speed, current_speed_upgrade_cost});
+    }
+
+    enforce_speed_cap :: method() {
+        legal_speed := STARTING_SPEED + speed_buy_count.(float) * SPEED_GAIN_PER_BUY;
+        if player_speed > SPEED_GLITCH_THRESHOLD || player_speed > legal_speed {
+            player_speed = legal_speed;
+            log_info("Glitch detected and neutralized. Speed reset.");
+        }
+    }
+}
+
+calculate_speed_upgrade_cost :: proc(buy_count: s64) -> s64 {
+    scaled_cost := BASE_SPEED_UPGRADE_COST.(float) * pow(1.5, buy_count.(float));
+    return (scaled_cost + 0.5).(s64);
+}
+
+draw_speed_shop :: proc(player: Player) {
+    UIK.begin(UIK.window(UIK.rect_stats()));
+
+    panel := UIK.panel_modal(.BLACK, 8);
+    panel.padding = v4{12, 12, 12, 12};
+    UIK.panel_begin(panel);
+
+    UIK.text("Speed Shop", UIK.text_title());
+    UIK.text(format_string("Coins: %", {Economy.get_balance(player, COIN_CURRENCY)}), UIK.text_body());
+    UIK.text(format_string("Speed: %", {format_float(player.player_speed, decimals=0)}), UIK.text_body());
+    UIK.text(format_string("Next: % coins", {player.current_speed_upgrade_cost}), UIK.text_body());
+
+    buy_desc := UIK.widget_desc_button_auto_default(.BUTTON_BASIC_GREEN);
+    buy_desc.panel.width = UIK.flex(1);
+    buy_desc.panel.height = UIK.pixels(72);
+    buy_handle := UIK.button("buy_speed_upgrade", "+50 Speed", buy_desc);
+
+    UIK.panel_end();
+    UIK.end();
+
+    if UIK.clicked(buy_handle) {
+        player.process_speed_purchase();
+    }
+}
