@@ -1,0 +1,365 @@
+import "core:ao"
+
+COINS_CURRENCY :: "Coins";
+BASE_SPEED :: 4.6;
+SPEED_PER_LEVEL :: 0.65;
+SPEED_PER_REBIRTH :: 0.85;
+MAX_ORBS :: 8;
+UPGRADE_BASE_COST :: 45;
+REBIRTH_BASE_COST :: 1400;
+SAVE_VERSION :: 1;
+SAVE_KEY_VERSION :: "velocity_save_version";
+SAVE_KEY_SPEED_LEVEL :: "velocity_speed_level";
+SAVE_KEY_REBIRTHS :: "velocity_rebirths";
+SAVE_KEY_STEPS :: "velocity_steps";
+SAVE_KEY_LAPS :: "velocity_laps";
+SAVE_KEY_LIFETIME_COINS :: "velocity_lifetime_coins";
+
+// Game wide systems
+ao_before_scene_load :: proc() {
+    Economy.register_currency(COINS_CURRENCY, get_asset(Texture_Asset, "Coin_icon_887a15.png"));
+}
+
+ao_start :: proc() {
+
+}
+
+ao_update :: proc(dt: float) {
+
+}
+
+ao_late_update :: proc(dt: float) {
+
+}
+
+// Per player state
+Player :: class : Player_Base {
+    speed_level: s64;
+    rebirths: s64;
+    steps: s64;
+    lap_count: s64;
+    lifetime_coins: s64;
+    last_position: v2;
+    distance_bank: float;
+    lap_gate_next: s64;
+    orb_cooldowns: [MAX_ORBS]float;
+    initialized: bool;
+    progress_dirty: bool;
+    save_timer: float;
+
+    ao_start :: method() {
+        load_speed_progress(this);
+        distance_bank = 0;
+        lap_gate_next = 0;
+        last_position = entity.world_position;
+        initialized = true;
+        progress_dirty = false;
+        save_timer = 0;
+        agent.movement_speed = calculate_speed(this);
+    }
+
+    ao_update :: method(dt: float) {
+        if !initialized {
+            initialized = true;
+            last_position = entity.world_position;
+        }
+
+        agent.movement_speed = calculate_speed(this);
+        update_training_progress(this, dt);
+        update_orb_collection(this);
+        update_lap_gates(this);
+        autosave_speed_progress(this, dt);
+    }
+
+    ao_late_update :: method(dt: float) {
+        if is_local_or_server() {
+            draw_speed_hud(this);
+        }
+    }
+
+    ao_end :: method() {
+        save_speed_progress(this);
+    }
+
+    ao_can_use_ability :: method(ability: Ability_Base) -> bool {
+        // Global ability callback for example don't allow use when dead
+        return true;
+    }
+
+    ao_can_use_interactable :: method(interactable: Interactable) -> bool {
+        // Global interactable callback
+        return true;
+    }
+
+    ao_on_state_sync :: method() {
+        // Called on the client after applying a state sync from the server
+        // Use this to override things for the local player only like name colors or lighting for example
+    }
+}
+
+load_speed_progress :: proc(player: Player) {
+    save_version := Save.get_int(player, SAVE_KEY_VERSION, 0);
+    if save_version < SAVE_VERSION {
+        Save.set_int(player, SAVE_KEY_VERSION, SAVE_VERSION);
+    }
+
+    player.speed_level = max(1, Save.get_int(player, SAVE_KEY_SPEED_LEVEL, 1));
+    player.rebirths = max(0, Save.get_int(player, SAVE_KEY_REBIRTHS, 0));
+    player.steps = max(0, Save.get_int(player, SAVE_KEY_STEPS, 0));
+    player.lap_count = max(0, Save.get_int(player, SAVE_KEY_LAPS, 0));
+    player.lifetime_coins = max(0, Save.get_int(player, SAVE_KEY_LIFETIME_COINS, 0));
+}
+
+mark_speed_progress_dirty :: proc(player: Player) {
+    player.progress_dirty = true;
+}
+
+save_speed_progress :: proc(player: Player) {
+    Save.set_int(player, SAVE_KEY_VERSION, SAVE_VERSION);
+    Save.set_int(player, SAVE_KEY_SPEED_LEVEL, player.speed_level);
+    Save.set_int(player, SAVE_KEY_REBIRTHS, player.rebirths);
+    Save.set_int(player, SAVE_KEY_STEPS, player.steps);
+    Save.set_int(player, SAVE_KEY_LAPS, player.lap_count);
+    Save.set_int(player, SAVE_KEY_LIFETIME_COINS, player.lifetime_coins);
+    player.progress_dirty = false;
+    player.save_timer = 0;
+}
+
+autosave_speed_progress :: proc(player: Player, dt: float) {
+    if !player.progress_dirty return;
+    player.save_timer += dt;
+    if player.save_timer >= 5.0 {
+        save_speed_progress(player);
+    }
+}
+
+calculate_speed :: proc(player: Player) -> float {
+    return BASE_SPEED + player.speed_level.(float) * SPEED_PER_LEVEL + player.rebirths.(float) * SPEED_PER_REBIRTH;
+}
+
+speed_upgrade_cost :: proc(player: Player) -> s64 {
+    return UPGRADE_BASE_COST + player.speed_level * player.speed_level * 14 + player.rebirths * 120;
+}
+
+rebirth_cost :: proc(player: Player) -> s64 {
+    return REBIRTH_BASE_COST + player.rebirths * 900;
+}
+
+steps_multiplier :: proc(player: Player) -> float {
+    return 1.0 + player.rebirths.(float) * 0.35;
+}
+
+deposit_coins_with_feedback :: proc(player: Player, amount: s64) {
+    if amount <= 0 return;
+    Economy.deposit_currency(player, COINS_CURRENCY, amount);
+    player.lifetime_coins += amount;
+    mark_speed_progress_dirty(player);
+
+    desc := SFX.default_sfx_desc();
+    desc.entity_to_follow = player.entity.id;
+    desc.volume = 0.28;
+    desc.speed_perturb = 0.16;
+    SFX.play(get_asset(SFX_Asset, "cm_pick_up_item_a6158f.wav"), desc);
+}
+
+update_training_progress :: proc(player: Player, dt: float) {
+    pos := player.entity.world_position;
+    delta := length(pos - player.last_position);
+    player.last_position = pos;
+
+    if delta <= 0.01 return;
+
+    zone, found := Scene.get_closest_component_in_range(pos, 11.0, Speed_Training_Zone);
+    zone_multiplier := 0.65;
+    coin_multiplier := 0.5;
+    if found && length(zone.entity.world_position - pos) <= zone.radius {
+        zone_multiplier = zone.steps_multiplier;
+        coin_multiplier = zone.coin_multiplier;
+    }
+
+    player.distance_bank += delta * calculate_speed(player) * steps_multiplier(player) * zone_multiplier;
+    earned_steps := player.distance_bank.(s64);
+    if earned_steps > 0 {
+        player.steps += earned_steps;
+        mark_speed_progress_dirty(player);
+        player.distance_bank -= earned_steps.(float);
+
+        coin_gain := max(1, (earned_steps.(float) * 0.08 * coin_multiplier).(s64));
+        deposit_coins_with_feedback(player, coin_gain);
+    }
+}
+
+update_orb_collection :: proc(player: Player) {
+    now := get_time();
+    nearby: [..]XP_Orb;
+    Scene.get_all_components_in_range(player.entity.world_position, 1.2, ref nearby);
+
+    for orb: nearby {
+        idx := orb.orb_index;
+        if idx < 0 || idx >= MAX_ORBS continue;
+        if now < player.orb_cooldowns[idx] continue;
+
+        player.orb_cooldowns[idx] = now + orb.cooldown_seconds;
+        player.steps += (orb.steps_reward.(float) * steps_multiplier(player)).(s64);
+        mark_speed_progress_dirty(player);
+        deposit_coins_with_feedback(player, orb.coins_reward + player.rebirths * 2);
+
+        desc := SFX.default_sfx_desc();
+        desc.entity_to_follow = player.entity.id;
+        desc.volume = 0.18;
+        desc.speed_perturb = 0.25;
+        SFX.play(get_asset(SFX_Asset, "shiny_summon_2593e9.wav"), desc);
+    }
+}
+
+update_lap_gates :: proc(player: Player) {
+    gate, found := Scene.get_closest_component_in_range(player.entity.world_position, 1.8, Lap_Gate);
+    if !found return;
+    if gate.gate_index != player.lap_gate_next return;
+
+    player.lap_gate_next += 1;
+    if player.lap_gate_next >= 4 {
+        player.lap_gate_next = 0;
+        player.lap_count += 1;
+        step_reward := 120 + player.speed_level * 10 + player.rebirths * 75;
+        coin_reward := 40 + player.rebirths * 20;
+        player.steps += step_reward;
+        mark_speed_progress_dirty(player);
+        deposit_coins_with_feedback(player, coin_reward);
+
+        desc := SFX.default_sfx_desc();
+        desc.entity_to_follow = player.entity.id;
+        desc.volume = 0.35;
+        desc.speed_perturb = 0.1;
+        SFX.play(get_asset(SFX_Asset, "Whoosh_1e3125.wav"), desc);
+    }
+}
+
+try_upgrade_speed :: proc(player: Player) {
+    cost := speed_upgrade_cost(player);
+    if Economy.can_withdraw_currency(player, COINS_CURRENCY, cost) {
+        Economy.withdraw_currency(player, COINS_CURRENCY, cost);
+        player.speed_level += 1;
+        mark_speed_progress_dirty(player);
+        player.agent.movement_speed = calculate_speed(player);
+
+        desc := SFX.default_sfx_desc();
+        desc.entity_to_follow = player.entity.id;
+        desc.volume = 0.4;
+        desc.speed_perturb = 0.1;
+        SFX.play(get_asset(SFX_Asset, "hologram_appear_f076d1.wav"), desc);
+    } else {
+        Notifier.notify(player, "Need % Coins for Speed Level %", {cost, player.speed_level + 1});
+    }
+}
+
+try_rebirth :: proc(player: Player) {
+    cost := rebirth_cost(player);
+    if player.steps >= cost {
+        player.rebirths += 1;
+        player.steps = 0;
+        player.speed_level = 1;
+        player.lap_gate_next = 0;
+        mark_speed_progress_dirty(player);
+        player.agent.movement_speed = calculate_speed(player);
+        deposit_coins_with_feedback(player, 250 + player.rebirths * 75);
+
+        desc := SFX.default_sfx_desc();
+        desc.entity_to_follow = player.entity.id;
+        desc.volume = 0.55;
+        desc.speed_perturb = 0.08;
+        SFX.play(get_asset(SFX_Asset, "shiny_summon_2593e9.wav"), desc);
+    } else {
+        Notifier.notify(player, "Need % Steps to rebirth", {cost});
+    }
+}
+
+draw_speed_hud :: proc(player: Player) {
+    draw_speed_topbar(player);
+    draw_speed_actions(player);
+}
+
+draw_speed_topbar :: proc(player: Player) {
+    UIK.begin(UIK.window(UIK.rect_topbar()));
+
+    bar := UIK.layout_row();
+    bar.width = UIK.flex(1);
+    bar.height = UIK.flex(1);
+    bar.background = .MODAL_TRANSP_BLACK;
+    bar.padding = v4{8, 14, 8, 14};
+    bar.gap = 10;
+    bar.cross_align = .CENTER;
+    UIK.panel_begin(bar);
+
+    text := UIK.text_body();
+    UIK.text_set_size_mult(&text, 0.72);
+
+    UIK.text(format_string("Speed Lv %", {player.speed_level}), text);
+    UIK.text(format_string("Steps: %", {player.steps}), text);
+    UIK.text(format_string("Laps: %", {player.lap_count}), text);
+    UIK.text(format_string("Rebirths: %", {player.rebirths}), text);
+    UIK.spacer(UIK.flex(1), UIK.pixels(1));
+    UIK.currency(get_asset(Texture_Asset, "Coin_icon_887a15.png"), Economy.get_balance(player, COINS_CURRENCY), text);
+
+    UIK.panel_end();
+    UIK.end();
+}
+
+draw_speed_actions :: proc(player: Player) {
+    near_upgrade := false;
+    near_rebirth := false;
+
+    station, has_station := Scene.get_closest_component_in_range(player.entity.world_position, 2.4, Upgrade_Station);
+    if has_station && length(station.entity.world_position - player.entity.world_position) <= station.radius {
+        near_upgrade = true;
+    }
+
+    shrine, has_shrine := Scene.get_closest_component_in_range(player.entity.world_position, 2.6, Rebirth_Shrine);
+    if has_shrine && length(shrine.entity.world_position - player.entity.world_position) <= shrine.radius {
+        near_rebirth = true;
+    }
+
+    if !near_upgrade && !near_rebirth return;
+
+    UIK.begin(UIK.window(UIK.rect_hotbar()));
+
+    row := UIK.layout_row();
+    row.width = UIK.flex(1);
+    row.height = UIK.flex(1);
+    row.padding = v4{12, 18, 12, 18};
+    row.gap = 12;
+    row.cross_align = .CENTER;
+    UIK.panel_begin(row);
+
+    upgrade_handle: UIK.Interact_Handle;
+    rebirth_handle: UIK.Interact_Handle;
+    upgrade_drawn := false;
+    rebirth_drawn := false;
+
+    if near_upgrade {
+        desc := UIK.widget_desc_button_default(.BUTTON_BASIC_GREEN);
+        desc.panel.width = UIK.flex(1);
+        desc.panel.height = UIK.pixels(86);
+        upgrade_handle = UIK.button("upgrade_speed", format_string("Upgrade Speed  % Coins", {speed_upgrade_cost(player)}), desc);
+        upgrade_drawn = true;
+    }
+
+    if near_rebirth {
+        desc := UIK.widget_desc_button_default(.BUTTON_BASIC_YELLOW1);
+        desc.panel.width = UIK.flex(1);
+        desc.panel.height = UIK.pixels(86);
+        rebirth_handle = UIK.button("rebirth_speed", format_string("Rebirth  % Steps", {rebirth_cost(player)}), desc);
+        rebirth_drawn = true;
+    }
+
+    UIK.panel_end();
+    UIK.end();
+
+    if upgrade_drawn && UIK.clicked(upgrade_handle) {
+        try_upgrade_speed(player);
+    }
+
+    if rebirth_drawn && UIK.clicked(rebirth_handle) {
+        try_rebirth(player);
+    }
+}

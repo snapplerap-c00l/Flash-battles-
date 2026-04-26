@@ -1,0 +1,60 @@
+Speed_Training_Zone :: class : Component {
+    steps_multiplier: float @ao_serialize;
+    coin_multiplier: float @ao_serialize;
+    radius: float @ao_serialize;
+
+    ao_start :: method() {
+        if steps_multiplier <= 0 steps_multiplier = 1.0;
+        if coin_multiplier <= 0 coin_multiplier = 1.0;
+        if radius <= 0 radius = 9.5;
+    }
+}
+
+XP_Orb :: class : Component {
+    orb_index: s64 @ao_serialize;
+    steps_reward: s64 @ao_serialize;
+    coins_reward: s64 @ao_serialize;
+    cooldown_seconds: float @ao_serialize;
+    spin_speed: float @ao_serialize;
+    base_scale: v2;
+    age: float;
+
+    ao_start :: method() {
+        if steps_reward <= 0 steps_reward = 35;
+        if coins_reward <= 0 coins_reward = 8;
+        if cooldown_seconds <= 0 cooldown_seconds = 4.0;
+        if spin_speed == 0 spin_speed = 2.3;
+        base_scale = entity.local_scale;
+    }
+
+    ao_update :: method(dt: float) {
+        age += dt;
+        pulse := 1.0 + sin(age * 4.0 + orb_index.(float)) * 0.10;
+        entity.set_local_scale(v2{base_scale.x * pulse, base_scale.y * pulse});
+    }
+}
+
+Upgrade_Station :: class : Component {
+    radius: float @ao_serialize;
+
+    ao_start :: method() {
+        if radius <= 0 radius = 2.0;
+    }
+}
+
+Rebirth_Shrine :: class : Component {
+    radius: float @ao_serialize;
+
+    ao_start :: method() {
+        if radius <= 0 radius = 2.2;
+    }
+}
+
+Lap_Gate :: class : Component {
+    gate_index: s64 @ao_serialize;
+    radius: float @ao_serialize;
+
+    ao_start :: method() {
+        if radius <= 0 radius = 1.75;
+    }
+}
