@@ -1,0 +1,12 @@
+test_speed_shop_purchases_scale_cost :: proc() {
+    Test.wait_seconds(1.0);
+    Test.assert_balance("initial coins", "Coins", 1000);
+
+    Test.screenshot("speed_shop_initial");
+
+    Test.click_button("buy_speed_upgrade");
+    Test.wait_seconds(3.0);
+    Test.click_button("buy_speed_upgrade");
+    Test.wait_seconds(3.0);
+    Test.assert_balance("coins after two speed upgrades", "Coins", 750);
+}
