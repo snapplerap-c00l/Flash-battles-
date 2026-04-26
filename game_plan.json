@@ -1,0 +1,31 @@
+{
+  "game": "Velocity Legends",
+  "description": "A multiplayer speed-training simulator with lap running, XP orbs, speed upgrades, coin rewards, and rebirth progression.",
+  "scene_epics": [
+    {
+      "name": "Training Track Environment",
+      "status": "done",
+      "tasks": [
+        { "name": "Download cohesive grass, track, orb, coin, and prop assets", "done": true },
+        { "name": "Tile a complete grass training field", "done": true },
+        { "name": "Build a closed rectangular running track with directional arrows", "done": true },
+        { "name": "Place upgrade/rebirth landmarks and XP orb lane markers", "done": true }
+      ],
+      "verified": true
+    }
+  ],
+  "script_epics": [
+    {
+      "name": "Speed Training Core",
+      "status": "done",
+      "tasks": [
+        { "name": "Implement per-player speed, steps, coins, rebirths, orb cooldowns, and lap progress", "done": true },
+        { "name": "Implement upgrade and rebirth actions", "done": true },
+        { "name": "Implement UIK HUD and nearby action buttons", "done": true },
+        { "name": "Attach world components to placed gameplay entities", "done": true }
+      ],
+      "gate_test": "test_gate_speed_training_core",
+      "gate_passed": true
+    }
+  ]
+}

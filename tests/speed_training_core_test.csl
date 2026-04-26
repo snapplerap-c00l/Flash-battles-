@@ -1,0 +1,26 @@
+test_gate_speed_training_core :: proc() {
+    Test.assert_entity_exists("upgrade station exists", "Upgrade_Station");
+    Test.assert_entity_exists("rebirth shrine exists", "Rebirth_Shrine");
+    Test.assert_entity_exists("north lap gate exists", "Lap_Gate_North");
+    Test.assert_entity_exists("east lap gate exists", "Lap_Gate_East");
+    Test.assert_entity_exists("south lap gate exists", "Lap_Gate_South");
+    Test.assert_entity_exists("west lap gate exists", "Lap_Gate_West");
+    Test.assert_entity_exists("first XP orb exists", "XP_Orb_1");
+    Test.assert_entity_exists("seventh XP orb exists", "XP_Orb_7");
+    Test.assert_component_float("training zone radius", "Track_Training_Zone", "Speed_Training_Zone.radius", 9.6, 0.1);
+    Test.assert_component_int("seventh XP orb index", "XP_Orb_7", "XP_Orb.orb_index", 6);
+    Test.assert_component_int("west lap gate index", "Lap_Gate_West", "Lap_Gate.gate_index", 3);
+    Test.wait_seconds(0.5);
+    Test.assert_save_int("save version initialized", "velocity_save_version", 1);
+
+    Test.teleport({0, 0.35});
+    Test.wait_seconds(0.5);
+    Test.screenshot("speed_hud_upgrade_station");
+    Test.click_button("upgrade_speed");
+    Test.wait_seconds(0.5);
+
+    Test.teleport({4, 5});
+    Test.wait_seconds(0.5);
+    Test.screenshot("speed_track_running");
+    Test.assert_player_near("player reached track", {4, 5}, 1.25);
+}
