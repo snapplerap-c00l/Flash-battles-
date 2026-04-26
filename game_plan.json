@@ -1,0 +1,53 @@
+{
+  "game": "Velocity Legends",
+  "description": "A multiplayer speed-training progression runner with training zones, upgrades, rebirths, and timed track races.",
+  "scene_epics": [
+    {
+      "name": "Training Plaza and Race Track",
+      "status": "done",
+      "tasks": [
+        { "name": "Download cohesive grass, road, orb, rock, tree, and speed sound assets", "done": true },
+        { "name": "Tile a grass field without visible gaps in the playable area", "done": true },
+        { "name": "Build a looped road track around the training plaza", "done": true },
+        { "name": "Place clear training, agility, rebirth, and race gate landmarks", "done": true },
+        { "name": "Add purposeful environmental border props", "done": true }
+      ],
+      "verified": true
+    }
+  ],
+  "script_epics": [
+    {
+      "name": "Player Progression Loop",
+      "status": "done",
+      "tasks": [
+        { "name": "Track per-player speed, energy, race state, rebirths, and upgrade costs", "done": true },
+        { "name": "Award Steps and energy while players train in world zones", "done": true },
+        { "name": "Scale movement speed from upgrades and rebirths", "done": true }
+      ],
+      "gate_test": "test_gate_progression_loop",
+      "gate_passed": true
+    },
+    {
+      "name": "Race and Rebirth Systems",
+      "status": "done",
+      "tasks": [
+        { "name": "Allow players to enter a timed track race from the race gate", "done": true },
+        { "name": "Detect checkpoint progress and award race finish rewards", "done": true },
+        { "name": "Implement rebirth spending with speed reset and permanent multiplier gain", "done": true }
+      ],
+      "gate_test": "test_gate_race_and_rebirth",
+      "gate_passed": true
+    },
+    {
+      "name": "HUD and Feedback",
+      "status": "done",
+      "tasks": [
+        { "name": "Render topbar stats and bottom action buttons with UIK", "done": true },
+        { "name": "Show contextual training/race/rebirth prompts", "done": true },
+        { "name": "Play tactile local speed boost sounds for upgrades, rebirths, race starts, and finishes", "done": true }
+      ],
+      "gate_test": "test_gate_velocity_hud",
+      "gate_passed": true
+    }
+  ]
+}
